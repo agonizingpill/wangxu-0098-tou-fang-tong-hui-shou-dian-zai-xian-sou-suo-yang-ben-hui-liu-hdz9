@@ -1,6 +1,7 @@
 """Publish immutable acceptance rules and query effective revisions."""
 
 from core.errors import DomainError
+from domain.handovers import invalidate_reviews_for_revision
 
 
 def effective_points(conn, event_at):
@@ -29,4 +30,6 @@ def publish_revision(conn, code, data, actor):
     ).fetchone()
     if row is None:
         raise DomainError(409, "同一投放点和生效时间下已有版本")
+    # 补录使交接时刻的点位规则更新：受影响的已复核交接单一律失效，无关单照常发布。
+    invalidate_reviews_for_revision(conn, code, data.effective_at)
     return row

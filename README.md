@@ -40,15 +40,28 @@ curl http://localhost:18397/health
 - 训练窗口按搜索事件时间取左闭右开区间。标签事件不晚于截值，同一曝光选截值前最新一条。样本关联曝光版的物料、时刻和接待分，避免用后来补录的版本覆盖特征。窗口最大 31 天，标签基于 worker 计算时已录入的记录。
 - 样本 JSON 支持 `limit` 与 `offset` 分页。演示没有训练模型和个人身份数据。
 
+## 玻璃转收交接单
+
+旧点停收、新点接手与玻璃备用名单在同一交接时刻一次性切换，接口前缀 `/glass-handovers`（仅 admin 可写，任何角色可查）：
+
+1. `POST /glass-handovers` 建单，含交接时刻、停收点 `outgoing_points`、接手点完整规则 `incoming_points` 和备用名单 `backup_list`。备用名单必须全部取自接手点，且同一点位不能同时充当停收点与接手点；建单状态为 `pending_review`。
+2. `POST /glass-handovers/{id}/review` 先复核再发布：`{"action":"approve"}` 通过、`{"action":"reject","reason":"…"}` 驳回并留退回原因。复核会校验点位存在、停收点在交接时刻仍在接收玻璃、同刻无争夺同一点位的进行中交接单、交接时刻没有既存的点位修订或玻璃备用名单。
+3. `POST /glass-handovers/{id}/publish` 在单事务（`REPEATABLE READ` + 咨询锁）内同时写入旧点停收修订、新点接手修订和时序备用名单。任一步失败整体回滚、线上保留旧版，失败原因记到原单 `publish_error`，原单仍为 `reviewed` 可直接重试。
+4. 点位规则补录（`POST /points/{code}/revisions`）会使交接时刻不早于补录生效时间、且涉及该点位的**已复核**交接单转为 `invalidated`，需重新复核；已发布单历史不可推翻，无关单照常发布。
+5. `GET /glass-handovers/effective?at=…` 按咨询时刻返回生效中的安排（停收点、接手点、备用名单），没有已发布单时返回最近单的退回或失效原因。
+
+发布后检索严格按咨询事件时刻选版本：交接前仍走旧点位与初始静态清单，交接后旧点不再输出、新点与新备用名单生效。缓存世代计数同时统计点位修订与时序备用名单，切换后旧缓存键自然失效；命中缓存（`cache_hit`）或 Redis 故障降级（`cache_failure`）、人工降级（`policy_override`）都按同一咨询时刻取备用名单。
+
 ## 技术与运维
 
 | 模块 | 实现 |
 | --- | --- |
 | Web、JWT 和错误处理 | Python 3.11.2、FastAPI，`backend/main.py` 与 `backend/core/` |
 | 策略、开放窗口和曝光 | `backend/domain/serving.py`、`route_cache.py`、`policies.py`，PostgreSQL 快照及 Redis |
+| 玻璃转收交接单 | `backend/domain/handovers.py`、`handover_routes.py`，时序备用名单 `fallback_rosters` |
 | 反馈和特征 | `backend/domain/feedback.py`、`samples.py`，业务 SQL 位于 `backend/migrations/` |
 | 网关 | Nginx 转发 API |
 
-枚举 `Material`、`Route`、`Outcome` 在 `backend/domain/contracts.py` 维护，迁移 `010_collection_network.sql`、`011_exposure_history.sql`、`012_learning_samples.sql` 提供持久化限制。五个容器均可用 `docker compose ps` 查看，排查时用 `docker compose logs backend worker`。本地开发从 `backend/` 装载 `requirements.txt` 后用 `uvicorn main:app --reload`，提供 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`。Compose 端口通过 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT` 配置，`SEED_DEMO` 控制自动导入。共享环境应更换演示口令和密钥。用 `docker compose down -v` 清理本地演示。
+枚举 `Material`、`Route`、`Outcome`、`ReviewAction` 在 `backend/domain/contracts.py` 维护，迁移 `010_collection_network.sql`、`011_exposure_history.sql`、`012_learning_samples.sql`、`013_glass_handovers.sql` 提供持久化限制。五个容器均可用 `docker compose ps` 查看，排查时用 `docker compose logs backend worker`。本地开发从 `backend/` 装载 `requirements.txt` 后用 `uvicorn main:app --reload`，提供 `DATABASE_URL`、`REDIS_URL`、`JWT_SECRET`。Compose 端口通过 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT` 配置，`SEED_DEMO` 控制自动导入。共享环境应更换演示口令和密钥。用 `docker compose down -v` 清理本地演示。
 
 MIT 许可。详见 [LICENSE](LICENSE)。

@@ -12,7 +12,10 @@ cache = Redis.from_url(REDIS_URL, decode_responses=True, socket_connect_timeout=
 
 
 def primary_results(conn, query, compute):
-    generation = conn.execute("SELECT count(*) AS total FROM drop_revisions").fetchone()["total"]
+    # 世代计数同时覆盖点位修订与时序备用名单，交接发布后旧缓存键自然失效。
+    generation = conn.execute(
+        "SELECT (SELECT count(*) FROM drop_revisions) + (SELECT count(*) FROM fallback_rosters) AS total"
+    ).fetchone()["total"]
     payload = query.model_dump(mode="json")
     payload["event_at"] = query.event_at.astimezone(timezone.utc).isoformat()
     material = json.dumps([generation, payload], sort_keys=True).encode()

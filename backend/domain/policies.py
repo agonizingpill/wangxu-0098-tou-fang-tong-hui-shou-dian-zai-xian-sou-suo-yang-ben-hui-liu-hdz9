@@ -15,19 +15,31 @@ def current(conn):
     ).fetchone()
 
 
-def fallback_sites(conn, material):
-    return [
-        row["point_code"] for row in conn.execute(
-            "SELECT point_code FROM fallback_rules WHERE material=%s ORDER BY position", (material,),
-        )
-    ]
+def fallback_sites(conn, material, event_at):
+    """按咨询事件时刻挑选最近一份已生效备用名单（含缓存命中与故障降级路径）。"""
+    roster = conn.execute(
+        """SELECT points FROM fallback_rosters
+            WHERE material=%s AND effective_at <= %s
+            ORDER BY effective_at DESC,id DESC LIMIT 1""",
+        (material, event_at),
+    ).fetchone()
+    if roster is None:
+        # 尚未发布时序名单时回落到初始静态清单，保证新表上线前的演示可用。
+        return [
+            row["point_code"] for row in conn.execute(
+                "SELECT point_code FROM fallback_rules WHERE material=%s ORDER BY position",
+                (material,),
+            ).fetchall()
+        ]
+    return roster["points"]
 
 
 @router.get("/serving-policy")
 def policy(_user=Depends(allow())):
     with transaction() as conn:
-        return {"policy": current(conn), "fallback_rules": conn.execute(
-            "SELECT material,position,point_code FROM fallback_rules ORDER BY material,position"
+        return {"policy": current(conn), "fallback_rosters": conn.execute(
+            "SELECT material,effective_at,points,published_at "
+            "FROM fallback_rosters ORDER BY material,effective_at DESC,id DESC"
         ).fetchall()}
 
 

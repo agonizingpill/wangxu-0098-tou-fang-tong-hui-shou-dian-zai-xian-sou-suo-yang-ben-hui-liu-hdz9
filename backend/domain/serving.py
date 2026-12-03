@@ -43,7 +43,9 @@ def primary(conn, query):
 def fallback(conn, query):
     candidates = eligible(conn, query)
     return [
-        candidates[code] for code in fallback_sites(conn, query.material.value) if code in candidates
+        candidates[code]
+        for code in fallback_sites(conn, query.material.value, query.event_at)
+        if code in candidates
     ][:query.max_results]
 
 
